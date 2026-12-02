@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import liff from '@line/liff';
 import IssueFormASAP from './components/IssueFormASAP';
-import IssueFormLongTerm from './components/IssueFormLongTerm';
+import IssueFormReportBehavior from './components/IssueFormReportBehavior';
 import IssueCheck from './components/IssueCheck';
 
 export default function App() {
@@ -51,8 +51,8 @@ export default function App() {
 
   if (mode === 'form_urgent') {
     Component = IssueFormASAP;
-  } else if (mode === 'form_suggestion') {
-    Component = IssueFormLongTerm;
+  } else if (mode === 'form_report_behavior') {
+    Component = IssueFormReportBehavior;   
   } else if (mode === 'view_mine' || mode === 'view_others') {
     Component = IssueCheck;
     props = { profile, idToken, viewMode: mode };

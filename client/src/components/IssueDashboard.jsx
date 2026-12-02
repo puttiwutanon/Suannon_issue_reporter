@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo, useCallback, useRef } from 'react';
+import React, { useState, useEffect, useMemo, useCallback } from 'react';
 import { MapContainer, TileLayer, Marker, Popup, useMap, useMapEvents } from 'react-leaflet';
 import L from 'leaflet';
 import 'leaflet/dist/leaflet.css';
@@ -33,6 +33,7 @@ L.Icon.Default.mergeOptions({
 // acknowledged -> team has seen it and told the reporter they're on it
 // in_progress  -> team is actively fixing, progress photo attached
 // resolved     -> done
+// declined     -> team can't take it on
 const STATUS_LABELS = {
   pending: { text: ' รอดำเนินการ', className: 'pending' },
   acknowledged: { text: ' รับเรื่องแล้ว', className: 'acknowledged' },
@@ -42,6 +43,21 @@ const STATUS_LABELS = {
 };
 function getStatusLabel(status) {
   return STATUS_LABELS[status] || STATUS_LABELS.pending;
+}
+
+// ---------- Report types ----------
+// Behavior reports are submitted with category 'behavior'.
+// Everything else is treated as an urgent (maintenance) report.
+const BEHAVIOR_COLOR = '#FF9800';
+const URGENT_COLOR = '#f44336';
+
+const isBehavior = (issue) => issue.category === 'behavior';
+
+function getTypeInfo(issue) {
+  if (isBehavior(issue)) {
+    return { key: 'behavior', icon: '📢', label: 'พฤติกรรม', color: BEHAVIOR_COLOR };
+  }
+  return { key: 'urgent', icon: '🚨', label: 'แจ้งปัญหา', color: URGENT_COLOR };
 }
 
 // Ordered so we can find "how far along" an issue is for the stepper.
@@ -58,7 +74,7 @@ const STATUS_ORDER = {
 };
 
 // Component to handle map restrictions and centering
-function MapRestrictions({ bounds, center, zoom, markers }) {
+function MapRestrictions({ bounds, center, zoom }) {
   const map = useMap();
 
   useEffect(() => {
@@ -71,10 +87,10 @@ function MapRestrictions({ bounds, center, zoom, markers }) {
     if (map && bounds) {
       map.setMaxBounds([
         [bounds.south, bounds.west],
-        [bounds.north, bounds.east]
+        [bounds.north, bounds.east],
       ]);
     }
-    
+
     return () => {
       if (map) {
         map.setMaxBounds(null);
@@ -85,10 +101,12 @@ function MapRestrictions({ bounds, center, zoom, markers }) {
   useMapEvents({
     drag: () => {
       const currentBounds = map.getBounds();
-      if (currentBounds.getSouth() < SCHOOL_BOUNDS.south || 
-          currentBounds.getNorth() > SCHOOL_BOUNDS.north ||
-          currentBounds.getWest() < SCHOOL_BOUNDS.west ||
-          currentBounds.getEast() > SCHOOL_BOUNDS.east) {
+      if (
+        currentBounds.getSouth() < SCHOOL_BOUNDS.south ||
+        currentBounds.getNorth() > SCHOOL_BOUNDS.north ||
+        currentBounds.getWest() < SCHOOL_BOUNDS.west ||
+        currentBounds.getEast() > SCHOOL_BOUNDS.east
+      ) {
         map.panTo(SCHOOL_COORDS, { animate: true, duration: 0.3 });
       }
     },
@@ -102,13 +120,12 @@ function MapRestrictions({ bounds, center, zoom, markers }) {
   return null;
 }
 
-// Custom marker icons for different issue types
-const getMarkerIcon = (issueType) => {
-  const color = issueType === 'suggestion' ? '#4CAF50' : '#f44336';
+// Custom marker icons for the two report types
+const getMarkerIcon = (typeInfo) => {
   return L.divIcon({
     className: 'custom-marker',
-    html: `<div style="background-color: ${color}; color: white; border-radius: 50%; width: 30px; height: 30px; display: flex; align-items: center; justify-content: center; font-size: 16px; border: 2px solid white; box-shadow: 0 2px 6px rgba(0,0,0,0.3);">
-      ${issueType === 'suggestion' ? '💡' : '🚨'}
+    html: `<div style="background-color: ${typeInfo.color}; color: white; border-radius: 50%; width: 30px; height: 30px; display: flex; align-items: center; justify-content: center; font-size: 16px; border: 2px solid white; box-shadow: 0 2px 6px rgba(0,0,0,0.3);">
+      ${typeInfo.icon}
     </div>`,
     iconSize: [30, 30],
     iconAnchor: [15, 30],
@@ -118,7 +135,8 @@ const getMarkerIcon = (issueType) => {
 
 // Memoized Marker component
 const MemoizedMarker = React.memo(({ issue, setSelectedIssue }) => {
-  const icon = useMemo(() => getMarkerIcon(issue.issueType), [issue.issueType]);
+  const typeInfo = getTypeInfo(issue);
+  const icon = useMemo(() => getMarkerIcon(typeInfo), [typeInfo.key]);
   const statusLabel = getStatusLabel(issue.status);
 
   return (
@@ -131,7 +149,7 @@ const MemoizedMarker = React.memo(({ issue, setSelectedIssue }) => {
     >
       <Popup>
         <div className="popup-content">
-          <h4>{issue.category}</h4>
+          <h4>{isBehavior(issue) ? 'พฤติกรรม' : issue.category}</h4>
           <p>{issue.description?.substring(0, 100)}...</p>
           <small>ผู้แจ้ง: {issue.reporterName}</small><br />
           <small>{new Date(issue.createdAt).toLocaleString('th-TH')}</small>
@@ -192,11 +210,6 @@ function IssueDashboard() {
     }
   }, [navigate]);
 
-  // Navigate to PDF Reports Page
-  const handleGoToReports = () => {
-    navigate('/admin/reports');
-  };
-
   const handleFixImageChange = (e) => {
     const file = e.target.files[0];
     if (file) {
@@ -216,6 +229,31 @@ function IssueDashboard() {
     setSelectedIssueId(null);
     setInform('');
   };
+
+  const fetchIssues = useCallback(async () => {
+    try {
+      const apiUrl = import.meta.env.VITE_API_URL || 'http://localhost:8000';
+      const url = `${apiUrl}/api/issues`;
+      const token = await getIdToken();
+
+      const res = await fetch(url, {
+        headers: { Authorization: `Bearer ${token}`, 'ngrok-skip-browser-warning': 'true' },
+      });
+      if (!res.ok) throw new Error('API error: ' + res.status);
+
+      const data = await res.json();
+      if (data.success) {
+        setIssues(data.issues);
+      } else {
+        setError('Failed to fetch issues');
+      }
+    } catch (err) {
+      console.error('Fetch error:', err);
+      setError(err.message);
+    } finally {
+      setLoading(false);
+    }
+  }, []);
 
   const handleDeclineSubmit = async () => {
     if (!declineReason.trim()) {
@@ -270,7 +308,6 @@ function IssueDashboard() {
       const data = await res.json();
       if (!data.success) throw new Error('API returned success: false');
 
-      // Optionally refresh the issue list to reflect any changes (though status didn't change)
       await fetchIssues();
       handleCloseInformModal();
       alert('✅ ส่งข้อความแจ้งให้ทราบเรียบร้อยแล้ว');
@@ -281,29 +318,6 @@ function IssueDashboard() {
       setInforming(false);
     }
   };
-
-  const fetchIssues = useCallback(async () => {
-    try {
-      const apiUrl = import.meta.env.VITE_API_URL || 'http://localhost:8000';
-      const url = `${apiUrl}/api/issues`;
-      const token = await getIdToken();
-
-      const res = await fetch(url, { headers: { Authorization: `Bearer ${token}`, 'ngrok-skip-browser-warning': 'true' } });
-      if (!res.ok) throw new Error('API error: ' + res.status);
-
-      const data = await res.json();
-      if (data.success) {
-        setIssues(data.issues);
-      } else {
-        setError('Failed to fetch issues');
-      }
-    } catch (err) {
-      console.error('Fetch error:', err);
-      setError(err.message);
-    } finally {
-      setLoading(false);
-    }
-  }, []);
 
   useEffect(() => {
     fetchIssues();
@@ -337,15 +351,10 @@ function IssueDashboard() {
 
   // Moves an issue to the next status in the flow.
   //   pending -> acknowledged      : no image needed
-  //   acknowledged -> in_progress  : requires the "fixing in progress" photo
+  //   acknowledged -> in_progress  : image optional ("fixing in progress" photo)
   //   in_progress -> resolved      : final confirmation, no new photo needed
   //
-  // NOTE (backend dependency): this calls
-  //   POST /api/issues/{id}/status   body: FormData { status, image? }
-  // Your backend needs a route that accepts these 4 status values and
-  // stores the optional image (e.g. as `progressImageUrl`) — this
-  // replaces the old single-shot /resolve endpoint. If your backend
-  // isn't set up for this yet, this call will 404/fail until it is.
+  // Calls POST /api/issues/{id}/status with FormData { status, image? }.
   const handleAdvanceStatus = async (nextStatus, { requireImage = false } = {}) => {
     if (requireImage && !fixFile) {
       alert('กรุณาแนบรูปภาพก่อนดำเนินการต่อ');
@@ -392,15 +401,10 @@ function IssueDashboard() {
     setFixPreview(null);
   };
 
-
-  useEffect(() => {
-    fetchIssues();
-  }, [fetchIssues]);
-
   const filteredIssues = useMemo(() => {
-    const result = issues.filter(issue => {
-      if (filter === 'urgent' && issue.issueType !== 'urgent') return false;
-      if (filter === 'suggestion' && issue.issueType !== 'suggestion') return false;
+    const result = issues.filter((issue) => {
+      if (filter === 'urgent' && (isBehavior(issue) || issue.issueType !== 'urgent')) return false;
+      if (filter === 'behavior' && !isBehavior(issue)) return false;
       if (filter === 'pending' && issue.status !== 'pending') return false;
       if (filter === 'resolved' && issue.status !== 'resolved') return false;
       if (filter === 'acknowledged' && issue.status !== 'acknowledged') return false;
@@ -411,31 +415,37 @@ function IssueDashboard() {
         return (
           issue.description?.toLowerCase().includes(search) ||
           issue.reporterName?.toLowerCase().includes(search) ||
-          issue.category?.toLowerCase().includes(search)
+          issue.category?.toLowerCase().includes(search) ||
+          issue.topic?.toLowerCase().includes(search)
         );
       }
       return true;
     });
 
-  return [...result].sort((a, b) => {
-    const statusDiff = STATUS_ORDER[a.status] - STATUS_ORDER[b.status];
-    if (statusDiff !== 0) return statusDiff;
-    const diff = new Date(b.createdAt) - new Date(a.createdAt);
-    return dateSort === 'latest' ? diff : -diff;
-  });
+    return [...result].sort((a, b) => {
+      const statusDiff = STATUS_ORDER[a.status] - STATUS_ORDER[b.status];
+      if (statusDiff !== 0) return statusDiff;
+      const diff = new Date(b.createdAt) - new Date(a.createdAt);
+      return dateSort === 'latest' ? diff : -diff;
+    });
   }, [issues, filter, searchTerm, dateSort]);
 
   const locatedIssues = useMemo(() => {
-    return filteredIssues.filter(issue => issue.latitude && issue.longitude);
+    return filteredIssues.filter((issue) => issue.latitude && issue.longitude);
   }, [filteredIssues]);
 
   const stats = useMemo(() => {
+    const urgentIssues = issues.filter((i) => !isBehavior(i) && i.issueType === 'urgent');
     return {
       total: issues.length,
-      urgent: issues.filter(i => i.issueType === 'urgent').length,
-      suggestion: issues.filter(i => i.issueType === 'suggestion').length,
-      pending: issues.filter(i => i.status !== 'resolved').length,
-      resolved: issues.filter(i => i.status === 'resolved').length,
+      urgent: urgentIssues.length,
+      behavior: issues.filter(isBehavior).length,
+      // Behavior reports never move through the status flow, so only
+      // urgent issues count as "waiting for action".
+      pending: urgentIssues.filter((i) =>
+        ['pending', 'acknowledged', 'in_progress'].includes(i.status)
+      ).length,
+      resolved: issues.filter((i) => i.status === 'resolved').length,
     };
   }, [issues]);
 
@@ -471,16 +481,16 @@ function IssueDashboard() {
   };
 
   return (
-    <div className="dashboard-container">   
+    <div className="dashboard-container">
       {/* Header */}
       <div className="dashboard-header">
         <h1>แผงควบคุมปัญหา</h1>
         <div className="header-actions">
           <button onClick={handleLogout} className="logout-btn">
-             ออกจากระบบ
+            ออกจากระบบ
           </button>
           <button onClick={() => window.location.reload()} className="refresh-btn">
-             รีเฟรช
+            รีเฟรช
           </button>
         </div>
       </div>
@@ -495,9 +505,9 @@ function IssueDashboard() {
           <div className="stat-number">{stats.urgent}</div>
           <div className="stat-label"> แจ้งปัญหา</div>
         </div>
-        <div className="stat-card suggestion">
-          <div className="stat-number">{stats.suggestion}</div>
-          <div className="stat-label"> ข้อเสนอแนะ</div>
+        <div className="stat-card behavior">
+          <div className="stat-number">{stats.behavior}</div>
+          <div className="stat-label"> พฤติกรรม</div>
         </div>
         <div className="stat-card pending">
           <div className="stat-number">{stats.pending}</div>
@@ -519,7 +529,7 @@ function IssueDashboard() {
           >
             <option value="all">ทั้งหมด</option>
             <option value="urgent"> ปัญหา</option>
-            <option value="suggestion"> ข้อเสนอแนะ</option>
+            <option value="behavior"> พฤติกรรม</option>
             <option value="pending"> รอดำเนินการ</option>
             <option value="acknowledged"> รับเรื่องแล้ว</option>
             <option value="in_progress"> กำลังดำเนินการ</option>
@@ -531,13 +541,13 @@ function IssueDashboard() {
             className={`sort-btn ${dateSort === 'latest' ? 'active' : ''}`}
             onClick={() => setDateSort('latest')}
           >
-             ล่าสุด
+            ล่าสุด
           </button>
           <button
             className={`sort-btn ${dateSort === 'oldest' ? 'active' : ''}`}
             onClick={() => setDateSort('oldest')}
           >
-             เก่าสุด
+            เก่าสุด
           </button>
         </div>
         <div className="search-box">
@@ -575,14 +585,13 @@ function IssueDashboard() {
               attribution='&copy; <a href="https://www.esri.com">Esri</a>'
               maxZoom={19}
             />
-            
-            <MapRestrictions 
+
+            <MapRestrictions
               bounds={SCHOOL_BOUNDS}
               center={SCHOOL_COORDS}
               zoom={17}
-              markers={locatedIssues}
             />
-            
+
             <Marker
               position={[SCHOOL_COORDS.lat, SCHOOL_COORDS.lng]}
               icon={L.divIcon({
@@ -599,12 +608,12 @@ function IssueDashboard() {
                 </div>
               </Popup>
             </Marker>
-            
+
             {locatedIssues.map((issue) => (
-              <MemoizedMarker 
-                key={issue.id} 
-                issue={issue} 
-                setSelectedIssue={setSelectedIssue} 
+              <MemoizedMarker
+                key={issue.id}
+                issue={issue}
+                setSelectedIssue={setSelectedIssue}
               />
             ))}
           </MapContainer>
@@ -625,7 +634,7 @@ function IssueDashboard() {
             target="_blank"
             rel="noopener noreferrer"
           >
-             รายงานทั้งหมด
+            รายงานทั้งหมด
           </a>
         </div>
         {filteredIssues.length === 0 ? (
@@ -633,32 +642,34 @@ function IssueDashboard() {
         ) : (
           filteredIssues.map((issue) => {
             const statusLabel = getStatusLabel(issue.status);
+            const typeInfo = getTypeInfo(issue);
+            const isUrgent = typeInfo.key === 'urgent' && issue.issueType === 'urgent';
             return (
-              <div 
-                key={issue.id} 
-                className={`issue-card ${issue.issueType === 'suggestion' ? 'suggestion' : 'urgent'}`}
+              <div
+                key={issue.id}
+                className={`issue-card ${typeInfo.key}`}
                 onClick={() => setSelectedIssue(issue)}
               >
                 <div className="issue-header">
                   <div className="issue-badge">
-                    {issue.issueType === 'suggestion' ? '💡' : '🚨'}
-                    <span className={`type-badge ${issue.issueType}`}>
-                      {issue.issueType === 'suggestion' ? 'ข้อเสนอแนะ' : 'แจ้งปัญหา'}
-                    </span>
+                    {typeInfo.icon}
+                    <span className={`type-badge ${typeInfo.key}`}>{typeInfo.label}</span>
                   </div>
                   <div className="issue-meta">
-                    <span className="category-badge">{issue.category}</span>
-                    {issue.status !== 'resolved' && issue.issueType === 'urgent' && (
+                    {!isBehavior(issue) && (
+                      <span className="category-badge">{issue.category}</span>
+                    )}
+                    {issue.status !== 'resolved' && isUrgent && (
                       <span className={`status-badge ${statusLabel.className}`}>
                         {statusLabel.text}
                       </span>
                     )}
                   </div>
                 </div>
-                
+
                 {issue.topic && <div className="issue-topic">เรื่อง: {issue.topic}</div>}
                 <div className="issue-body">
-                  <p className="issue-description">{issue.description}</p>                 
+                  <p className="issue-description">{issue.description}</p>
                   {issue.imageUrl && (
                     <img
                       src={issue.imageUrl}
@@ -672,20 +683,20 @@ function IssueDashboard() {
                   )}
                 </div>
 
-                  {issue.status == 'declined' && issue.issueType === 'urgent' && (
-                    <p className="issue-description">เหตุผล: {issue.declineReason}</p>
-                  )} 
-                
+                {issue.status === 'declined' && isUrgent && (
+                  <p className="issue-description">เหตุผล: {issue.declineReason}</p>
+                )}
+
                 <div className="issue-footer">
                   <span className="reporter"> {issue.reporterName}</span>
-                    {issue.userStatus && (
-                      <span className="student-info">
-                        สถานะ {getUserStatusLabel(issue.userStatus)}
-                      </span>
-                    )}
+                  {issue.userStatus && (
+                    <span className="student-info">
+                      สถานะ {getUserStatusLabel(issue.userStatus)}
+                    </span>
+                  )}
                   {issue.contactNumber && (
                     <span className="contact">
-                       {issue.contactNumber}
+                      {issue.contactNumber}
                     </span>
                   )}
                   <span className="date">
@@ -695,7 +706,7 @@ function IssueDashboard() {
                     <span className="location"> มีตำแหน่งที่ตั้ง</span>
                   )}
 
-                  {issue.status !== 'resolved' && issue.status !== 'declined' && issue.issueType === 'urgent' && (
+                  {issue.status !== 'resolved' && issue.status !== 'declined' && isUrgent && (
                     <button
                       className="fix-btn"
                       onClick={(e) => {
@@ -704,19 +715,19 @@ function IssueDashboard() {
                         setShowFixModal(true);
                       }}
                     >
-                       ดำเนินการ
+                      ดำเนินการ
                     </button>
                   )}
                 </div>
 
                 <div className="issue-footer">
-                  {issue.status !== 'resolved' && issue.status !== 'declined' && issue.issueType === 'urgent' && (
+                  {issue.status !== 'resolved' && issue.status !== 'declined' && isUrgent && (
                     <div>
                       <button
                         className="decline-btn"
                         onClick={(e) => {
                           e.stopPropagation();
-                          setSelectedIssueId(issue.id);   // same pattern as the fix-btn — fixIssue derives from this
+                          setSelectedIssueId(issue.id); // fixIssue derives from this
                           setShowDeclineModal(true);
                         }}
                       >
@@ -727,7 +738,7 @@ function IssueDashboard() {
                         className="inform-btn"
                         onClick={(e) => {
                           e.stopPropagation();
-                          setSelectedIssueId(issue.id);   // same pattern as the fix-btn — fixIssue derives from this
+                          setSelectedIssueId(issue.id); // fixIssue derives from this
                           setShowInformModal(true);
                         }}
                       >
@@ -747,14 +758,14 @@ function IssueDashboard() {
         <div className="modal-overlay" onClick={() => setSelectedIssue(null)}>
           <div className="modal-content" onClick={(e) => e.stopPropagation()}>
             <button className="modal-close" onClick={() => setSelectedIssue(null)}>✕</button>
-            <h3>{selectedIssue.category}</h3>
+            <h3>{isBehavior(selectedIssue) ? 'พฤติกรรม' : selectedIssue.category}</h3>
             <h3>{selectedIssue.topic}</h3>
-            <p><strong>ประเภท:</strong> {selectedIssue.issueType === 'suggestion' ? 'ข้อเสนอแนะ' : 'แจ้งปัญหา'}</p>
+            <p><strong>ประเภท:</strong> {getTypeInfo(selectedIssue).label}</p>
             <p><strong>รายละเอียด:</strong> {selectedIssue.description}</p>
             <p><strong>ผู้แจ้ง:</strong> {selectedIssue.reporterName}</p>
-                {selectedIssue.userStatus && (
-                  <p><strong>สถานะผู้แจ้ง:</strong> {getUserStatusLabel(selectedIssue.userStatus)}</p>
-                )}
+            {selectedIssue.userStatus && (
+              <p><strong>สถานะผู้แจ้ง:</strong> {getUserStatusLabel(selectedIssue.userStatus)}</p>
+            )}
             <p><strong>เบอร์ติดต่อ:</strong> {selectedIssue.contactNumber}</p>
             <p><strong>สถานะ:</strong> {getStatusLabel(selectedIssue.status).text}</p>
             <p><strong>วันที่:</strong> {new Date(selectedIssue.createdAt).toLocaleString('th-TH')}</p>
@@ -784,6 +795,7 @@ function IssueDashboard() {
         </div>
       )}
 
+      {/* ---------- Decline Modal ---------- */}
       {showDeclineModal && fixIssue && (
         <div className="modal-overlay" onClick={handleCloseDeclineModal}>
           <div className="modal-content" onClick={(e) => e.stopPropagation()}>
@@ -813,6 +825,7 @@ function IssueDashboard() {
         </div>
       )}
 
+      {/* ---------- Inform Modal ---------- */}
       {showInformModal && fixIssue && (
         <div className="modal-overlay" onClick={handleCloseInformModal}>
           <div className="modal-content" onClick={(e) => e.stopPropagation()}>
@@ -821,14 +834,14 @@ function IssueDashboard() {
             <p className="issue-summary">{fixIssue.description}</p>
 
             <div className="decline-step-body">
-              <label htmlFor="declineReasonInput">แจ้งให้ทราบ</label>
+              <label htmlFor="informInput">แจ้งให้ทราบ</label>
               <textarea
                 id="informInput"
                 className="decline-reason-input"
                 rows={4}
                 placeholder="ระบุข้อความที่ต้องการแจ้งให้ผู้แจ้งทราบ..."
-                value={inform}  // ✅ Fixed: uses inform state
-                onChange={(e) => setInform(e.target.value)}  // ✅ Correct
+                value={inform}
+                onChange={(e) => setInform(e.target.value)}
               />
               <button
                 onClick={handleInformSubmit}

@@ -447,8 +447,8 @@ async def create_issue(
         background_tasks.add_task(_log_created_to_sheets, new_row)
         background_tasks.add_task(manager.broadcast, {"type": "issue_created", "issueId": new_row["id"]})
 
-        if issue_type == 'suggestion':
-            msg_text = "✅ ส่งข้อเสนอแนะสำเร็จแล้ว!\nขอบคุณที่ช่วยพัฒนาโรงเรียนของเรา 🙏"
+        if issue_type == 'suggestion': #ขี้เกียจเปลี่ยนข้อความตรงนี้เป็น behavior
+            msg_text = "✅ ส่งปัญหาพฤติกรรมสำเร็จแล้ว!\nขอบคุณที่ช่วยพัฒนาโรงเรียนของเรา 🙏"
         else:
             msg_text = "✅ แจ้งปัญหาสำเร็จแล้ว!\nทีมงานจะแจ้งให้ทราบอีกครั้งเมื่อเรื่องที่แจ้งถึงมือช่าง 🛠️"
 

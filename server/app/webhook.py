@@ -76,8 +76,8 @@ def handle_message(event):
                 ),
                 QuickReplyButton(
                     action=URIAction(
-                        label="เสนอแนะเพื่อปรับปรุงรร.",
-                        uri="https://liff.line.me/2010847048-WMKaotVe?mode=form_suggestion"
+                        label="แจ้งปัญหาพฤติกรรม",
+                        uri="https://liff.line.me/2010847048-WMKaotVe?mode=form_report_behavior"
                     )
                 ),
             ]
